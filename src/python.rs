@@ -46,7 +46,10 @@ fn lzokay_error_to_pyerr(error: Error) -> PyErr {
 #[pyfunction(name = "decompress")]
 fn py_decompress(data: &[u8], buffer_size: usize) -> PyResult<Vec<u8>> {
     let mut dst = vec![0u8; buffer_size];
-    decompress::decompress(data, &mut dst).map_err(lzokay_error_to_pyerr)?;
+    let size = decompress::decompress(data, &mut dst).map_err(lzokay_error_to_pyerr)?;
+    // Return the decompressed bytes alone. The caller sizes the buffer, so
+    // anything past `size` is unused and must not travel back to Python.
+    dst.truncate(size);
     Ok(dst)
 }
 
