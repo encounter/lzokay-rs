@@ -43,7 +43,9 @@ def decompress(data: bytes, buffer_size: int) -> bytes:
         buffer_size: Expected size of the decompressed output
 
     Returns:
-        The decompressed data as bytes
+        The decompressed data as bytes. The result is as long as the
+        decompressed size, so it is shorter than ``buffer_size`` when the
+        buffer was larger than the payload.
 
     Raises:
         LookbehindOverrunError:
