@@ -619,8 +619,11 @@ fn compress_impl(src: &[u8], dst: &mut [u8], storage: &mut Dict) -> Result<usize
         lb_len = next_len;
     }
 
-    // Flush any trailing literal bytes.
-    encode_literal_run(dst, &mut out_pos, src, lit_ptr, lit_len as usize)?;
+    // Flush any trailing literal bytes. An empty input has none, and emitting a
+    // zero-length literal run produces a stream no LZO decoder accepts.
+    if lit_len > 0 {
+        encode_literal_run(dst, &mut out_pos, src, lit_ptr, lit_len as usize)?;
+    }
 
     // Emit terminating M4 instruction (distance 0x4000, length 3).
     write_dst(dst, &mut out_pos, &[M4_MARKER | 1, 0, 0])?;
@@ -645,6 +648,51 @@ fn write_dst(dst: &mut [u8], out_pos: &mut usize, slice: &[u8]) -> Result<(), Er
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    #[cfg(all(feature = "alloc", feature = "decompress"))]
+    fn tiny_inputs_round_trip() {
+        let bytes = [0u8, 1, 2, 3];
+        for len in 1..=4 {
+            let data = &bytes[..len];
+            let compressed = compress(data).unwrap();
+            let mut dst = [0u8; 8];
+            let written = crate::decompress::decompress(&compressed, &mut dst).unwrap();
+            assert_eq!(written, data.len(), "length {len}");
+            assert_eq!(&dst[..written], data, "length {len}");
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "alloc", feature = "decompress"))]
+    fn input_ending_without_pending_literals_round_trips() {
+        // A repeated run ends the stream on a match, so no literal bytes are
+        // pending when the trailing flush is reached.
+        let data = b"abcabcabcabcabcabc";
+        let compressed = compress(data).unwrap();
+        // The whole stream is pinned: initial literal run, one M3 match, and the
+        // terminator, with the match's trailing-literal state bits clear. A stray
+        // literal byte or a changed state bit fails here.
+        assert_eq!(compressed, [0x14, 0x61, 0x62, 0x63, 0x2d, 0x08, 0x00, 0x11, 0x00, 0x00]);
+        let mut dst = [0u8; 32];
+        let written = crate::decompress::decompress(&compressed, &mut dst).unwrap();
+        assert_eq!(&dst[..written], &data[..]);
+    }
+
+    #[test]
+    fn empty_input_buffer_boundaries() {
+        let mut too_small = [0u8; 2];
+        #[allow(static_mut_refs)]
+        let dict = unsafe { &mut DICT };
+        assert!(matches!(
+            compress_no_alloc(&[], &mut too_small, dict),
+            Err(crate::Error::OutputOverrun)
+        ));
+        // A destination that fits exactly the three-byte terminator.
+        let mut exact = [0u8; 3];
+        assert_eq!(compress_no_alloc(&[], &mut exact, dict), Ok(3));
+        assert_eq!(exact, [0x11, 0x00, 0x00]);
+    }
     #[cfg(feature = "alloc")]
     use super::{compress, compress_with_dict};
     use super::{compress_no_alloc, compress_worst_size, Dict};
@@ -669,6 +717,24 @@ mod tests {
         assert_eq!(dst, EXPECTED_1);
         let dst = compress_with_dict(INPUT_2, &mut dict).expect("Failed to compress (2)");
         assert_eq!(dst, EXPECTED_2);
+    }
+
+    #[test]
+    #[cfg(all(feature = "alloc", feature = "decompress"))]
+    fn compress_empty_round_trips() {
+        let compressed = compress(&[]).expect("Failed to compress empty input");
+        let mut dst = [0u8; 16];
+        let size = crate::decompress::decompress(&compressed, &mut dst).expect("decompress");
+        assert_eq!(size, 0);
+        assert_eq!(compressed, [0x11, 0, 0]);
+
+        let mut empty: [u8; 0] = [];
+        assert_eq!(crate::decompress::decompress(&[0x11, 0x00, 0x00], &mut empty), Ok(0));
+        let mut dst = [0u8; 16];
+        assert!(matches!(
+            crate::decompress::decompress(&[0x11, 0x11, 0x00, 0x00], &mut dst),
+            Err(crate::Error::LookbehindOverrun)
+        ));
     }
 
     static mut DICT: Dict = Dict::new_const();
